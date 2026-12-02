@@ -4,7 +4,7 @@ from torch import Tensor
 
 class LinearNoiseScheduler:
     """
-    Class for the linear noise scheduler that is used in DDPM.
+    Class for the linear noise scheduler that is used in DDPM and DDIM.
     """
     def __init__(self, num_timesteps: int, beta_start: float, beta_end: float) -> None:
         r"""
@@ -75,7 +75,7 @@ class LinearNoiseScheduler:
         return (sqrt_alpha_cum_prod.to(original.device) * original
                 + sqrt_one_minus_alpha_cum_prod.to(original.device) * noise)
 
-    def sample_prev_timestep(
+    def sample_prev_timestep_ddpm(
         self,
         xt: Tensor,
         noise_pred: Tensor,
@@ -127,3 +127,73 @@ class LinearNoiseScheduler:
             # sigma = variance ** 0.5
             # z = torch.randn(xt.shape).to(xt.device)
             return mean + sigma * z, x0
+
+    def sample_prev_timestep_ddim(
+        self,
+        xt: Tensor,
+        noise_pred: Tensor,
+        t: int,
+        t_prev: int,
+        eta: float = 0.0,
+        clamp_x0: bool = True,
+    ) -> tuple[Tensor, Tensor]:
+        r"""
+        One DDIM step from timestep ``t`` down to an arbitrary earlier
+        timestep ``t_prev`` (Song et al. 2021, Equation. 12).
+
+        .. math::
+
+            \hat{\boldsymbol{x}}_0 = \left( \boldsymbol{x}_t
+            - \sqrt{1 - ᾱ_t}\, \boldsymbol{\epsilon}_\theta \right) / \sqrt{ᾱ_t}
+
+        .. math::
+
+            \sigma_t = \eta \sqrt{\frac{1 - ᾱ_{t_{prev}}}{1 - ᾱ_t}}
+            \sqrt{1 - \frac{ᾱ_t}{ᾱ_{t_{prev}}}}
+
+        .. math::
+
+            \boldsymbol{x}_{t_{prev}} = \sqrt{ᾱ_{t_{prev}}}\, \hat{\boldsymbol{x}}_0
+            + \sqrt{1 - ᾱ_{t_{prev}} - \sigma_t^2}\, \boldsymbol{\epsilon}_\theta
+            + \sigma_t \boldsymbol{z}
+
+        ``eta = 0`` gives the deterministic DDIM sampler, ``eta = 1`` together
+        with ``t_prev = t - 1`` reproduces the DDPM sampler.
+
+        :param xt: current timestep sample -> (B,C,H,W)
+        :param noise_pred: model noise prediction -> (B,C,H,W)
+        :param t: current timestep we are at (scalar)
+        :param t_prev: next (earlier) timestep of the subsequence, -1 for the final step
+        :param eta: interpolates between DDIM (0.0) and DDPM (1.0)
+        :param clamp_x0: clamp the x0 prediction to the valid data range
+        :return: (x_{t_prev}, x0_pred), both -> (B,C,H,W)
+        """
+        ab: Tensor = self.alpha_cum_prod.to(xt.device)
+        ab_t: Tensor = ab[t]
+        ab_prev: Tensor = ab[t_prev] if t_prev >= 0 else torch.ones_like(ab_t)
+
+        x0: Tensor = (xt - torch.sqrt(1. - ab_t) * noise_pred) / torch.sqrt(ab_t)
+        if clamp_x0:
+            x0 = torch.clamp(x0, -1., 1.)
+
+        sigma: Tensor = eta * torch.sqrt((1. - ab_prev) / (1. - ab_t)) * torch.sqrt(1. - ab_t / ab_prev)
+
+        # direction pointing to x_t, Equation. 12
+        dir_xt: Tensor = torch.sqrt((1. - ab_prev - sigma ** 2).clamp(min=0.)) * noise_pred
+        x_prev: Tensor = torch.sqrt(ab_prev) * x0 + dir_xt
+
+        if eta > 0. and t_prev >= 0:
+            x_prev = x_prev + sigma * torch.randn_like(xt)
+        return x_prev, x0
+
+    def ddim_timesteps(self, num_steps: int) -> list[int]:
+        """
+        Evenly spaced subsequence of timesteps, descending, always ending at 0.
+
+        :param num_steps: how many denoising steps to run
+        :return: list of timesteps from high to low
+        """
+        num_steps = min(num_steps, self.num_timesteps)
+        step: int = self.num_timesteps // num_steps
+        taus: list[int] = list(range(0, self.num_timesteps, step))[:num_steps]
+        return sorted(set(taus), reverse=True)

@@ -35,16 +35,16 @@ def sample(
         noise_pred: Tensor = model(xt, torch.as_tensor(i).unsqueeze(0).to(device))
 
         # Use scheduler to get x0 and xt-1
-        xt, x0_pred = scheduler.sample_prev_timestep(xt, noise_pred, torch.as_tensor(i).to(device))
+        xt, x0_pred = scheduler.sample_prev_timestep_ddpm(xt, noise_pred, torch.as_tensor(i).to(device))
 
         # Save x0
         ims: Tensor = torch.clamp(xt, -1., 1.).detach().cpu()
         ims = (ims + 1) / 2
         grid: Tensor = make_grid(ims, nrow=train_config['num_grid_rows'])
         img: PILImage = torchvision.transforms.ToPILImage()(grid)
-        if not os.path.exists(os.path.join(train_config['task_name'], 'samples')):
-            os.mkdir(os.path.join(train_config['task_name'], 'samples'))
-        img.save(os.path.join(train_config['task_name'], 'samples', 'x0_{}.png'.format(i)))
+        if not os.path.exists(os.path.join(train_config['task_name'], 'samples_ddpm')):
+            os.mkdir(os.path.join(train_config['task_name'], 'samples_ddpm'))
+        img.save(os.path.join(train_config['task_name'], 'samples_ddpm', 'x0_{}.png'.format(i)))
         img.close()
 
 
